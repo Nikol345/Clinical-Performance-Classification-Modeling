@@ -1,0 +1,105 @@
+---
+title: "Performance & Anti-Doping Classification Modeling"
+author: "Nikoleta Sideria"
+date: "2026-05-07"
+output:
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Synthetic Dataset Simulation
+
+We simulate a cohort of $n = 200$ athletes using a fixed random seed (`2001`) for reproducibility:
+* `VO2max`: normally distributed (`mean = 65`, `sd = 5`).
+* `Enhancement_dose`: uniformly distributed between `0` and `10`.
+* `performance_time_1500m`: non-linear relationship with `VO2max` and `Enhancement_dose` plus Gaussian noise.
+* `Anti_Dopping_Flag`: binary outcome generated from a logistic detection probability function of `Enhancement_dose`.
+
+```{r simulate-data}
+set.seed(2001)
+n <- 200
+
+VO2max <- rnorm(n, mean = 65, sd = 5)
+Enhancement_dose <- runif(n, min = 0, max = 10)
+performance_time_1500m <- 250 - (0.5 * VO2max) - (2 * Enhancement_dose) + (0.3 * Enhancement_dose^2) + rnorm(n, 0, 2)
+detection_probability <- 1 / (1 + exp(-(Enhancement_dose - 5)))
+anti_dopping_flag <- rbinom(n, 1, detection_probability)
+
+data <- data.frame(
+  VO2max = VO2max,
+  Enhancement_dose = Enhancement_dose,
+  performance_time_1500m = performance_time_1500m,
+  Anti_Dopping_Flag = anti_dopping_flag
+)
+
+head(data)
+```
+
+## 2. Train / Test Split & Regression Comparison (Linear vs. Decision Tree)
+
+We split the dataset into 70% training and 30% testing sets, then compare a linear regression model (`lm`) against a decision tree (`rpart`) predicting `performance_time_1500m`.
+
+```{r regression-comparison}
+library(rpart)
+library(rpart.plot)
+library(caret)
+
+set.seed(2001)
+trainIndex <- createDataPartition(data$performance_time_1500m, p = 0.7, list = FALSE)
+train <- data[trainIndex, ]
+test <- data[-trainIndex, ]
+
+linear_model <- lm(performance_time_1500m ~ VO2max + Enhancement_dose, data = train)
+tree_model <- rpart(performance_time_1500m ~ VO2max + Enhancement_dose, data = train)
+
+rpart.plot(tree_model, main = "Performance Analysis Tree")
+
+preds_linear <- predict(linear_model, newdata = test)
+preds_tree <- predict(tree_model, newdata = test)
+
+mse_linear <- mean((test$performance_time_1500m - preds_linear)^2)
+mse_tree <- mean((test$performance_time_1500m - preds_tree)^2)
+
+print(paste("Linear regression test MSE:", round(mse_linear, 2)))
+print(paste("Decision tree test MSE:", round(mse_tree, 2)))
+```
+
+### Bias–Variance Consideration
+
+A linear model assumes straight-line effects across predictors, whereas the true relationship between enhancement dose and 1500m time includes non-linear curvature and diminishing returns at higher doses. A straight line struggles to bend to that curve (higher bias / underfitting), while a flexible decision tree captures non-linear splits more closely without overfitting in this split, resulting in lower test MSE.
+
+## 3. Logistic Regression & Classification Performance
+
+We fit a binomial logistic regression model (`glm`) to estimate the probability of `Anti_Dopping_Flag` and evaluate predictions at a `0.5` probability cutoff.
+
+```{r logistic-classification}
+logistic_regression <- glm(
+  Anti_Dopping_Flag ~ VO2max + Enhancement_dose,
+  data = train,
+  family = "binomial"
+)
+
+summary(logistic_regression)
+
+prob_logistic <- predict(logistic_regression, newdata = test, type = "response")
+preds_logistic <- ifelse(prob_logistic > 0.5, 1, 0)
+
+confusion_matrix <- table(Predicted = preds_logistic, Actual = test$Anti_Dopping_Flag)
+print(confusion_matrix)
+
+accuracy_logistic <- mean(preds_logistic == test$Anti_Dopping_Flag)
+print(paste("Logistic regression accuracy:", round(accuracy_logistic, 4)))
+```
+
+### Limitations of Probabilistic Prediction
+
+* `Enhancement_dose` has a positive, statistically significant effect ($p < 0.05$) on detection probability, whereas `VO2max` is not statistically significant ($p > 0.05$) in this simulated setup.
+* Converting continuous probabilities into a hard binary decision at a fixed `0.5` threshold introduces trade-offs between false positives and false negatives. Lowering or raising the threshold shifts who gets flagged, carrying high stakes when false positives can unfairly penalize individuals or false negatives can miss true cases.
+
+## 4. Trade-Off & Governance Reflection
+
+* **Performance vs. Risk:** Non-linear dynamics show diminishing returns in performance gains alongside rising risk and detection probability at higher doses.
+* **Ethics & Governance:** Predictive models can inherit biases, misclassify borderline or unusual profiles, or create incentives to game thresholds if treated as autonomous decision-makers. In clinical and regulatory settings, statistical or ML outputs should support—not replace—domain oversight, transparent validation, and clinical/experimental evidence.
